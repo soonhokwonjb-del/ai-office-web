@@ -11,9 +11,11 @@
 
   const SESSION_KEY = "ai_office_session";
   const EMAIL_KEY = "ai_office_email";
+  const EXPIRES_KEY = "ai_office_expires_at";
   const MODE_KEY = "ai_office_mode";
   const TURNS_KEY = "ai_office_turns";
   const TURN_CHOICES = [4, 6, 8];
+  const SESSION_TTL_HOURS = 24; // 릴레이 기본값(SESSION_TTL_HOURS=24)과 맞춥니다.
 
   const SPEAKERS = {
     me: { name: "나", avatar: "나", role: "지시" },
@@ -29,10 +31,11 @@
     duet: "클로드 듀엣",
   };
 
+  // 탭을 닫아도 24시간 로그인이 유지되도록 localStorage 를 씁니다.
   const storage = {
     get(key, fallback) {
       try {
-        const value = sessionStorage.getItem(key);
+        const value = localStorage.getItem(key);
         return value === null ? fallback : value;
       } catch (error) {
         return fallback;
@@ -40,24 +43,65 @@
     },
     set(key, value) {
       try {
-        sessionStorage.setItem(key, value);
+        localStorage.setItem(key, value);
       } catch (error) {
         /* 사파리 프라이빗 모드 등: 저장 실패는 무시 */
       }
     },
     remove(key) {
       try {
-        sessionStorage.removeItem(key);
+        localStorage.removeItem(key);
       } catch (error) {
         /* ignore */
       }
     },
   };
 
+  // 서버의 expires_at 은 epoch 초. 밀리초로 와도 받아 줍니다.
+  function readExpiresAt(raw) {
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value <= 0) return 0;
+    return Math.round(value > 1e12 ? value / 1000 : value);
+  }
+
+  // expires_at 이 없던 예전 세션은 서명된 토큰 안의 exp 로 만료 시각을 되살립니다.
+  function tokenExpiry(token) {
+    try {
+      const payload = String(token || "").split(".")[0];
+      if (!payload) return 0;
+      const json = atob(payload.replace(/-/g, "+").replace(/_/g, "/"));
+      const claims = JSON.parse(json);
+      return readExpiresAt(claims && claims.exp);
+    } catch (error) {
+      return 0;
+    }
+  }
+
+  // sessionStorage 시절 세션이 남아 있으면 한 번 옮겨 와 다시 로그인하지 않게 합니다.
+  function migrateSession() {
+    try {
+      if (localStorage.getItem(SESSION_KEY)) return;
+      const token = sessionStorage.getItem(SESSION_KEY);
+      if (!token) return;
+      const email = sessionStorage.getItem(EMAIL_KEY);
+      const expires = tokenExpiry(token);
+      localStorage.setItem(SESSION_KEY, token);
+      if (email) localStorage.setItem(EMAIL_KEY, email);
+      if (expires) localStorage.setItem(EXPIRES_KEY, String(expires));
+    } catch (error) {
+      /* ignore */
+    }
+  }
+
+  migrateSession();
+
+  const savedSession = storage.get(SESSION_KEY, "");
+  const savedExpires = readExpiresAt(storage.get(EXPIRES_KEY, "")) || tokenExpiry(savedSession);
   const savedTurns = Number(storage.get(TURNS_KEY, "4"));
   const state = {
-    session: storage.get(SESSION_KEY, ""),
+    session: savedSession,
     email: storage.get(EMAIL_KEY, ""),
+    expiresAt: savedExpires,
     mode: storage.get(MODE_KEY, "single") === "meeting" ? "meeting" : "single",
     turns: TURN_CHOICES.includes(savedTurns) ? savedTurns : 4,
     tab: "desk",
@@ -488,14 +532,25 @@
     setTab("desk");
   }
 
-  function logout(note = "") {
+  function sessionExpired() {
+    return Boolean(state.session && state.expiresAt && state.expiresAt * 1000 <= Date.now());
+  }
+
+  // 만료·401·로그아웃 어느 길로도 세션 흔적은 localStorage 에서 깨끗이 지웁니다.
+  function clearSession() {
     state.session = "";
     state.email = "";
+    state.expiresAt = 0;
+    storage.remove(SESSION_KEY);
+    storage.remove(EMAIL_KEY);
+    storage.remove(EXPIRES_KEY);
+  }
+
+  function logout(note = "") {
     state.awaiting = false;
     state.deskSeen = new Set();
     state.feedSig = "";
-    storage.remove(SESSION_KEY);
-    storage.remove(EMAIL_KEY);
+    clearSession();
     showLogin(note);
   }
 
@@ -513,10 +568,14 @@
         loginNote(typeof detail === "string" ? detail : (detail && detail.message) || "로그인에 실패했어요.");
         return;
       }
+      const expiresAt =
+        readExpiresAt(data.expires_at) || Math.round(Date.now() / 1000) + SESSION_TTL_HOURS * 3600;
       state.session = data.session_token || "";
       state.email = data.email || "";
+      state.expiresAt = expiresAt;
       storage.set(SESSION_KEY, state.session);
       storage.set(EMAIL_KEY, state.email);
+      storage.set(EXPIRES_KEY, String(expiresAt));
       loginNote("");
       showApp();
     } catch (error) {
@@ -704,6 +763,10 @@
     });
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState !== "visible") return;
+      if (sessionExpired()) {
+        logout("로그인 유지 기간(24시간)이 지났어요. 다시 로그인해 주세요.");
+        return;
+      }
       if (state.tab === "desk") pollReplies();
       else loadFeed();
     });
@@ -729,6 +792,11 @@
     }
 
     if (state.session) {
+      if (sessionExpired()) {
+        clearSession();
+        showLogin("로그인 유지 기간(24시간)이 지났어요. 다시 로그인해 주세요.");
+        return;
+      }
       showApp();
       validateSession();
     } else {
