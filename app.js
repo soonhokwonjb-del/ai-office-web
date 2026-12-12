@@ -336,7 +336,7 @@
     const speaker = SPEAKERS[speakerForSource(item.source)] || SPEAKERS.muse;
     const excerpt = conclusionExcerpt(item) || "정리된 결론 없음";
     return [
-      `${topic} — 이어서`,
+      `${topic} — 이어서 +${CONTINUE_TURNS}턴`,
       "",
       `앞선 ${item.max_turns}턴 회의의 마지막 결론(${speaker.name}): "${excerpt}"`,
       "",
