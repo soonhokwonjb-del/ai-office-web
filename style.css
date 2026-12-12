@@ -544,6 +544,75 @@ button {
   box-shadow: 0 1px 1px rgba(16, 24, 40, 0.03);
 }
 
+/* --------------------------------------------------------- 이어서 +8턴 */
+.continue-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+
+.chat .continue-row {
+  justify-content: center;
+  margin-top: 0;
+  padding-top: 4px;
+  border-top: 0;
+}
+
+.continue-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 34px;
+  border: 1px solid var(--ink);
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 7px 14px;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+}
+
+.continue-btn::before {
+  content: "↻";
+  font-weight: 800;
+  opacity: 0.75;
+}
+
+.continue-btn:hover:not(:disabled) {
+  background: var(--ink);
+  color: #fff;
+}
+
+.continue-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.continue-btn:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.continue-btn.is-done {
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  opacity: 1;
+}
+
+.continue-hint {
+  font-size: 11px;
+  color: var(--ink-3);
+  line-height: 1.4;
+}
+
 /* --------------------------------------------------------------- 입력부 */
 .composer {
   flex: 0 0 auto;
@@ -819,6 +888,30 @@ textarea:focus-visible {
 
   .reply-card {
     padding: 11px 12px;
+  }
+
+  .continue-row {
+    gap: 6px;
+    margin-top: 8px;
+    padding-top: 8px;
+  }
+
+  .chat .continue-row {
+    margin-top: 0;
+    padding-top: 2px;
+  }
+
+  .continue-btn {
+    flex: 1 1 auto;
+    min-height: 40px;
+    padding: 9px 14px;
+    font-size: 13px;
+  }
+
+  .continue-hint {
+    flex: 1 1 100%;
+    text-align: center;
+    font-size: 10.5px;
   }
 }
 

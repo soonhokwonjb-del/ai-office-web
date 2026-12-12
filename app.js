@@ -14,7 +14,9 @@
   const EXPIRES_KEY = "ai_office_expires_at";
   const MODE_KEY = "ai_office_mode";
   const TURNS_KEY = "ai_office_turns";
-  const TURN_CHOICES = [4, 6, 8];
+  const CONTINUED_KEY = "ai_office_continued";
+  const TURN_CHOICES = [4, 6, 8, 12, 16];
+  const CONTINUE_TURNS = 8; // '이어서 +8턴' 은 항상 8턴 회의로 잇습니다.
   const SESSION_TTL_HOURS = 24; // 릴레이 기본값(SESSION_TTL_HOURS=24)과 맞춥니다.
 
   const SPEAKERS = {
@@ -95,6 +97,20 @@
 
   migrateSession();
 
+  // 이미 이어간 회의는 새로고침해도 버튼이 다시 나오지 않도록 회의 id 를 남깁니다.
+  function readContinued() {
+    try {
+      const list = JSON.parse(storage.get(CONTINUED_KEY, "[]"));
+      return new Set(Array.isArray(list) ? list.filter((id) => typeof id === "string" && id) : []);
+    } catch (error) {
+      return new Set();
+    }
+  }
+
+  function saveContinued() {
+    storage.set(CONTINUED_KEY, JSON.stringify(Array.from(state.continued).slice(-100)));
+  }
+
   const savedSession = storage.get(SESSION_KEY, "");
   const savedExpires = readExpiresAt(storage.get(EXPIRES_KEY, "")) || tokenExpiry(savedSession);
   const savedTurns = Number(storage.get(TURNS_KEY, "4"));
@@ -106,6 +122,8 @@
     turns: TURN_CHOICES.includes(savedTurns) ? savedTurns : 4,
     tab: "desk",
     awaiting: false,
+    continuing: false,
+    continued: readContinued(),
     deskSeen: new Set(),
     roomItems: [],
     clearedBefore: null,
@@ -296,6 +314,102 @@
     return badge;
   }
 
+  // -------------------------------------------------- 이어서 회의(+8턴)
+  // 마지막 턴(turns_left === 0)이 답변 완료된 회의만 이어갈 수 있습니다.
+  function meetingFinished(item) {
+    return Boolean(item && item.meeting_id && item.status === "done" && Number(item.turns_left) === 0);
+  }
+
+  function canContinue(item) {
+    return meetingFinished(item) && !state.continued.has(item.meeting_id);
+  }
+
+  // 직전 결론은 앞부분 300~500자를 다듬어 다음 회의의 컨텍스트로 넣습니다.
+  function conclusionExcerpt(item, limit = 480) {
+    const compact = String(item.reply || "").replace(/\s+/g, " ").trim();
+    if (compact.length <= limit) return compact;
+    return `${compact.slice(0, limit - 1).trimEnd()}…`;
+  }
+
+  function continuationMessage(item) {
+    const topic = String(item.topic || stripHeader(item.message) || "앞선 회의").trim();
+    const speaker = SPEAKERS[speakerForSource(item.source)] || SPEAKERS.muse;
+    const excerpt = conclusionExcerpt(item) || "정리된 결론 없음";
+    return [
+      `${topic} — 이어서`,
+      "",
+      `앞선 ${item.max_turns}턴 회의의 마지막 결론(${speaker.name}): "${excerpt}"`,
+      "",
+      `이 결론을 출발점으로 ${CONTINUE_TURNS}턴을 더 논의해 주세요. 이미 정한 것은 되풀이하지 말고 남은 쟁점과 실행 항목에 집중해 주세요.`,
+    ].join("\n");
+  }
+
+  function composerFor(tab = state.tab) {
+    return $(`[data-composer="${tab === "room" ? "room" : "desk"}"]`);
+  }
+
+  function continueRow(item) {
+    const row = el("div", "continue-row");
+    const button = el("button", "continue-btn", `이어서 +${CONTINUE_TURNS}턴`);
+    button.type = "button";
+    button.dataset.continue = item.meeting_id;
+    button.setAttribute("aria-label", `${item.topic || "이 회의"} 회의를 이어서 ${CONTINUE_TURNS}턴 더 진행`);
+    button.addEventListener("click", () => continueMeeting(button, item));
+    row.append(button, el("span", "continue-hint", `${item.max_turns}턴 회의가 끝났어요`));
+    return row;
+  }
+
+  // 주제 + 직전 결론을 컨텍스트로 담아 8턴 회의를 바로 시작합니다.
+  async function continueMeeting(button, item) {
+    const meetingId = item.meeting_id;
+    if (state.continuing || !meetingId || state.continued.has(meetingId)) return;
+    const root = composerFor();
+
+    if (DEMO) {
+      button.disabled = true;
+      button.textContent = "데모에서는 이어갈 수 없어요";
+      return;
+    }
+
+    state.continuing = true;
+    const buttons = $$("[data-continue]");
+    buttons.forEach((node) => {
+      node.disabled = true;
+    });
+    button.textContent = "이어서 시작하는 중…";
+    if (root) setStatus(root, "이어서 8턴 회의를 시작하는 중…", "wait");
+
+    try {
+      await api("/api/muse-chat/send", {
+        method: "POST",
+        body: { message: continuationMessage(item), target: "all", meeting_turns: CONTINUE_TURNS },
+      });
+      state.continued.add(meetingId);
+      saveContinued();
+      state.awaiting = true;
+      buttons.forEach((node) => {
+        if (node.dataset.continue !== meetingId) {
+          node.disabled = false;
+          return;
+        }
+        node.textContent = `이어서 ${CONTINUE_TURNS}턴 시작됨`;
+        node.classList.add("is-done");
+      });
+      if (root) setStatus(root, `이어서 ${CONTINUE_TURNS}턴 회의를 시작했어요 · 다음 답변을 기다려요`, "wait");
+      if (state.tab === "room") await loadFeed(true);
+      else await pollReplies(true);
+    } catch (error) {
+      buttons.forEach((node) => {
+        node.disabled = false;
+        node.textContent = `이어서 +${CONTINUE_TURNS}턴`;
+        node.classList.remove("is-done");
+      });
+      if (root) setStatus(root, error.message, "error");
+    } finally {
+      state.continuing = false;
+    }
+  }
+
   // -------------------------------------------------------------- 지시 탭
   function deskCard(item) {
     const meeting = Boolean(item.meeting_id);
@@ -314,6 +428,7 @@
     const question = meeting && item.turn_index > 1 ? "" : meeting ? stripHeader(item.message) : item.message;
     if (question) card.append(el("p", "reply-question", question));
     card.append(el("p", "reply-text", item.reply || ""));
+    if (canContinue(item)) card.append(continueRow(item));
 
     return card;
   }
@@ -399,6 +514,7 @@
           })
         );
       }
+      if (canContinue(item)) chat.append(continueRow(item));
     });
 
     const pending = items.find((item) => item.status === "pending");
@@ -706,10 +822,10 @@
         id: "demo-5",
         message: relay(4, 4, "클로드 듀엣"),
         source: "agent-room",
-        status: "pending",
-        reply: null,
+        status: "done",
+        reply: "정리했습니다. ① 검사 자료는 월요일 오전 공유 ② 정산 마감은 목요일 17:00 ③ 동욱 진도면담은 그대로 금요일 15:30. 이 세 줄로 이번 주를 마무리하면 됩니다.",
         created_at: at(31),
-        replied_at: null,
+        replied_at: at(30),
         acked: false,
         meeting_id: meetingId,
         topic,
